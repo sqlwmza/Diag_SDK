@@ -1,4 +1,16 @@
-import {shallowRef} from 'vue'
+import {shallowRef,type InjectionKey,type Ref} from 'vue'
+import type {FlowEdgeRouting} from '@mbse/flow-canvas-vue'
+
+// 设计和回放共用显示偏好，不随流程保存或发布。
+const routingKey='diag.edgeRouting'
+export const edgeRouting=shallowRef<FlowEdgeRouting>('orthogonal')
+try {if(localStorage.getItem(routingKey)==='bezier')edgeRouting.value='bezier'} catch { /* 使用默认折线 */ }
+export function setEdgeRouting(mode:FlowEdgeRouting){
+  edgeRouting.value=mode
+  try {localStorage.setItem(routingKey,mode)} catch { /* 禁用存储时仍可在当前页面切换 */ }
+}
+
+export const uploadCount:InjectionKey<Ref<number>>=Symbol('uploadCount')
 type Request={title:string;message?:string;label?:string;value?:string;choices?:{value:string;text:string}[];ok?:string;danger?:boolean}
 export const dialog=shallowRef<Request & {done:(s:string|null)=>void}>()
 export function ask(data:Request){

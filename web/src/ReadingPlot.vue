@@ -27,6 +27,7 @@ const chart=computed(()=>{
 })
 const short=(v:number)=>String(v).length<=7?String(v):Number(v.toPrecision(4)).toString()
 const active=ref(-1)
+const expanded=ref(false)
 const reading=computed(()=>chart.value.dots[active.value])
 function inspect(e:PointerEvent){
   const svg=e.currentTarget as SVGSVGElement
@@ -58,11 +59,22 @@ function inspect(e:PointerEvent){
     </svg>
     <output v-if="reading">采样点 {{reading.label}} · 读数 {{reading.value}}</output>
     <small v-else>悬停或使用左右方向键读取数值</small>
+    <details @toggle="expanded=($event.target as HTMLDetailsElement).open">
+      <summary>全部读数 · {{points.length}} 项</summary>
+      <div v-if="expanded" class="readings">
+        <table><thead><tr><th>采样点</th><th>读数</th></tr></thead>
+          <tbody><tr v-for="(p,i) in points" :key="i" @pointerenter="active=i" @pointerleave="active=-1"><td>{{p.label}}</td><td>{{p.value}}</td></tr></tbody>
+        </table>
+      </div>
+    </details>
   </section>
   <div v-else><p class="bad">没有可绘制的数值序列</p><pre>{{value}}</pre></div>
 </template>
 <style scoped>
 .plot {background:var(--soft);border:1px solid var(--line);padding:8px}
+summary {cursor:pointer;color:var(--brand);padding-top:6px}
+.readings {max-height:260px;overflow:auto}
+.readings tr:hover {background:var(--selection-bg)}
 svg {display:block;width:100%;margin:6px 0;cursor:crosshair}
 text {fill:var(--muted);font-size:13px}
 path {fill:none;stroke:var(--muted)}

@@ -43,6 +43,7 @@ type Probe struct {
 type FileSet map[string][]byte
 
 var ident = regexp.MustCompile("^[A-Za-z][A-Za-z0-9_]*$")
+var inputName = regexp.MustCompile("^[A-Za-z_][A-Za-z0-9_]*$")
 
 func validModule(name string) bool {
 	for _, part := range strings.Split(name, ".") {
@@ -84,7 +85,7 @@ func collectInputs(items []any) (map[string]bool, error) {
 	names := map[string]bool{}
 	for _, v := range items {
 		k := text(dict(v)["name"])
-		if !ident.MatchString(k) || !validKey(k) || names[k] {
+		if !inputName.MatchString(k) || !validKey(k) || names[k] {
 			return nil, fmt.Errorf("参数名称不合法或重复 %q", k)
 		}
 		names[k] = true

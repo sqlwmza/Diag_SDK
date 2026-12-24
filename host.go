@@ -42,6 +42,8 @@ type Flow struct {
 	Trashed                    bool
 	Head                       sdk.Process
 	Working                    *sdk.Process
+	Shared                     *sdk.Process `json:",omitempty"`
+	TrashedAt                  string       `json:",omitempty"`
 	Owner                      string
 	Lease                      string `json:",omitempty"`
 	Releases                   []Release
@@ -109,7 +111,15 @@ func (h *Host) flows() ([]obj, error) {
 	}
 	result := []obj{}
 	for _, f := range flows {
-		result = append(result, obj{"owner": f.Owner, "id": f.ID, "name": f.Head.Graph.Name, "folder": f.Folder, "updated": f.Updated, "stamp": f.Stamp, "working": f.Working != nil, "trashed": f.Trashed, "count": len(f.Releases), "size": len(f.Head.Graph.Nodes)})
+		current := &f.Head
+		if f.Shared != nil {
+			current = f.Shared
+		}
+		row := obj{"owner": f.Owner, "id": f.ID, "name": current.Graph.Name, "folder": f.Folder, "updated": f.Updated, "stamp": f.Stamp, "working": f.Working != nil, "shared": f.Shared != nil, "trashed": f.Trashed, "trashedAt": f.TrashedAt, "count": len(f.Releases), "size": len(current.Graph.Nodes)}
+		if n := len(f.Releases); n > 0 {
+			row["published"] = f.Releases[n-1].Created
+		}
+		result = append(result, row)
 	}
 	return result, nil
 }
@@ -141,7 +151,7 @@ func (h *Host) freeze(ctx context.Context, r Release) (FileSet, error) {
 	return files, path.put(files)
 }
 func (h *Host) publish(ctx context.Context, f *Flow, note string) ([]sdk.Issue, error) {
-	if f.Working != nil {
+	if f.Working != nil || f.Shared != nil {
 		return nil, errors.New("请先提交工作副本")
 	}
 	id := uid()
@@ -201,6 +211,9 @@ func (h *Host) mutate(ctx context.Context, id string, body obj) (any, error) {
 	if f.Trashed && action != "restore" {
 		return nil, errors.New("流程在回收站")
 	}
+	if f.Shared != nil && f.Working == nil && (action == "working" || action == "save") {
+		return nil, errors.New("请先检出共享草稿")
+	}
 	if action == "save" && f.Working != nil {
 		action = "commit"
 	}
@@ -209,6 +222,13 @@ func (h *Host) mutate(ctx context.Context, id string, body obj) (any, error) {
 		f.Lease = actor.key
 	}
 	switch action {
+	case "handoff":
+		// 共享草稿与已提交版本分开保存。交接和解锁由同一次修订写入完成。
+		if f.Working == nil || f.Lease == "" || f.Lease != actor.key {
+			return nil, errors.New("仅当前持锁人可以移交工作副本")
+		}
+		f.Shared = f.Working
+		f.Working = nil
 	case "commit", "admin/commit":
 		if f.Working == nil {
 			return nil, errors.New("尚未检出")
@@ -223,13 +243,16 @@ func (h *Host) mutate(ctx context.Context, id string, body obj) (any, error) {
 		if strings.TrimSpace(f.Working.Graph.Name) == "" {
 			return nil, errors.New("流程名称不能为空")
 		}
-		if _, issues := validate(*f.Working, "commit"); len(issues) > 0 {
+		// 仅检查当前类型使用的字段，转回旧类型时仍可找回原配置。
+		active := publication(*f.Working)
+		if _, issues := validate(active, "commit"); len(issues) > 0 {
 			return obj{"issues": issues}, nil
 		}
-		if _, _, e = h.probe(ctx, *f.Working, "commit"); e != nil {
+		if _, _, e = h.probe(ctx, active, "commit"); e != nil {
 			return nil, e
 		}
 		f.Head = *f.Working
+		f.Shared = nil
 		f.Working = nil
 
 	case "working", "save", "validate":
@@ -269,8 +292,10 @@ func (h *Host) mutate(ctx context.Context, id string, body obj) (any, error) {
 		}
 	case "trash":
 		f.Trashed = true
+		f.TrashedAt = now()
 	case "restore":
 		f.Trashed = false
+		f.TrashedAt = ""
 	case "discard", "admin/discard":
 		f.Working = nil
 	case "checkout":
@@ -278,6 +303,9 @@ func (h *Host) mutate(ctx context.Context, id string, body obj) (any, error) {
 			return nil, errors.New("已有工作副本")
 		}
 		draft := f.Head
+		if f.Shared != nil {
+			draft = *f.Shared
+		}
 		if rev := text(body["release"]); rev != "" {
 			r, e := f.find(rev)
 			if e != nil {
@@ -402,7 +430,7 @@ func (h *Host) command(r *http.Request) (any, error) {
 			return h.newFlow(text(body["name"]), dict(body["import"]))
 		}
 		if len(parts) == 3 && parts[2] == "runs" {
-			return h.start(context.Background(), id, cast[Command](body))
+			return h.start(context.WithoutCancel(r.Context()), id, cast[Command](body))
 		}
 		if len(parts) > 2 {
 			body["action"] = strings.Join(parts[2:], "/")
@@ -410,6 +438,9 @@ func (h *Host) command(r *http.Request) (any, error) {
 		return h.mutate(r.Context(), id, body)
 	case "GET runs":
 		if id == "" {
+			if r.URL.Query().Get("summary") == "1" {
+				return all[runSummary](h, "runs")
+			}
 			return h.runs()
 		}
 		return get[Trace](h.path("runs", id))
@@ -419,6 +450,19 @@ func (h *Host) command(r *http.Request) (any, error) {
 	return nil, errors.New("未找到接口")
 }
 func (h *Host) handler(dir string) http.Handler {
+	return h.routes(dir, nil)
+}
+
+// handlerWithSSO 供企业版启动入口注入已初始化的适配器。缺少适配器时禁止降级为本地模式。
+func (h *Host) handlerWithSSO(dir string, provider SSOProvider) http.Handler {
+	if provider == nil {
+		panic("SSO 模式必须配置身份适配器")
+	}
+	return h.routes(dir, provider)
+}
+
+func (h *Host) routes(dir string, provider SSOProvider) http.Handler {
+	local := sync.OnceValues(h.localSession)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/packages/", h.packages)
 	mux.HandleFunc("GET /api/runs/{id}/events", h.events)
@@ -432,7 +476,23 @@ func (h *Host) handler(dir string) http.Handler {
 			}
 		}()
 		r.Body = http.MaxBytesReader(w, r.Body, 12<<20)
-		r = authenticate(w, r)
+		if provider == nil {
+			actor, err := local()
+			if err != nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				json.NewEncoder(w).Encode(obj{"error": "本地身份初始化失败，请检查工作目录后重启服务"})
+				return
+			}
+			r = withSession(r, actor)
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/identity" {
+			mode := "local"
+			if provider != nil {
+				mode = "sso"
+			}
+			json.NewEncoder(w).Encode(obj{"mode": mode, "displayName": identity(r.Context()).label})
+			return
+		}
 		result, e := h.command(r)
 		if f, ok := result.(Flow); ok {
 			f.Mine = f.Lease != "" && f.Lease == identity(r.Context()).key
@@ -472,7 +532,14 @@ func (h *Host) handler(dir string) http.Handler {
 		}
 		sendAsset(w, r, b)
 	})
-	mux.Handle("/", http.FileServer(http.Dir(dir)))
+	// 企业模式统一保护业务接口、附件、导入导出和事件流。静态页面仍可加载。
+	var api http.Handler = mux
+	if provider != nil {
+		api = requireSSO(provider, mux)
+	}
+	root := http.NewServeMux()
+	root.Handle("/api/", api)
+	root.Handle("/", http.FileServer(http.Dir(dir)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name, _, _ := net.SplitHostPort(r.Host)
 		if name != "127.0.0.1" && name != "localhost" && name != "::1" {
@@ -487,7 +554,7 @@ func (h *Host) handler(dir string) http.Handler {
 			}
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		mux.ServeHTTP(w, r)
+		root.ServeHTTP(w, r)
 	})
 }
 func openHost(dir, python string, sources []Source) (*Host, error) {

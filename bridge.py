@@ -9,6 +9,7 @@ import json
 import pathlib
 import pickle
 import sys
+import time
 import types
 import subprocess
 import math
@@ -210,7 +211,9 @@ def execute():
         return result
 
     def invoke(call, slot):
+        started = time.perf_counter()
         kwargs = {key: value(v) for key,v in (call.get('arguments') or {}).items()}
+        argument_types = {key:type(v).__name__ for key,v in kwargs.items()}
         spec = call.get('_contract')
         if spec:
             kwargs = mapped(checked(kwargs, spec['publicInputs'], True),spec['inputs'],spec['inputMap'],True)
@@ -235,7 +238,9 @@ def execute():
                     result = next(iter(result.values()))
             if slot == 'fetch' and call.get('useCache', True):
                 cache[cache_key] = pickle.dumps(result)
-        report['calls'].append({'slot':slot, 'interface':call['interface'], 'cached':cached})
+        report['calls'].append({'slot':slot, 'project':call['project'], 'interface':call['interface'],
+                                'arguments':argument_types, 'cached':cached,
+                                'durationMs':round((time.perf_counter()-started)*1000, 2)})
         return result
 
     for call in slots.get('constructs') or []:
@@ -275,12 +280,14 @@ def execute():
         kind = call['view']
         if kind == 'image':
             def image(item):
+                if isinstance(item,dict) and not call.get('_contract'):
+                    item = item.get('image')
                 if isinstance(item,bytes):
                     item = save_file(item)
                 if not isinstance(item,str) or not re.fullmatch('[0-9a-f]{64}',item):
                     raise ValueError('图片展示需要文件摘要或字节流')
                 return item
-            if isinstance(shown,dict):
+            if isinstance(shown,dict) and 'images' in shown:
                 shown = shown.get('images')
             if isinstance(shown,list):
                 if not shown:
@@ -307,6 +314,8 @@ def execute():
             verdict = verdict.get(key)
         if type(verdict) is bool:
             verdict = 'yes' if verdict else 'no'
+        elif isinstance(verdict,str) and not call.get('_contract'):
+            verdict = verdict.strip().lower()
         if verdict not in ('yes','no'):
             raise ValueError('判断结果必须为布尔值、yes 或 no')
         report['result'] = verdict

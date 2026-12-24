@@ -59,7 +59,7 @@ function setCtor(i:number,b?:Binding){
         <DsButton size="sm" variant="ghost" @click="setRows(rows.filter((_,j)=>i!==j))">删除</DsButton>
       </div>
       <ValueTree v-if="p.default!==undefined" label="默认值" :type="p.type" :model-value="p.default" @update:model-value="patch(i,{default:$event})"/>
-      <small class="bad" v-if="!/^[a-zA-Z][a-zA-Z0-9_]*$/.test(p.name)||rows.some((r,j)=>i!==j&&r.name===p.name)">名称需唯一，以字母开头，仅含字母、数字、下划线。</small>
+      <small class="bad" v-if="!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(p.name)||['constructor','prototype','__proto__'].includes(p.name)||rows.some((r,j)=>i!==j&&r.name===p.name)">名称需唯一且不使用保留字，以字母或下划线开头，仅含字母、数字、下划线。</small>
     </div>
     <div class="line section-name">
       <b class="grow">槽位编排</b>

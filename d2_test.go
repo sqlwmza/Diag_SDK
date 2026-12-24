@@ -19,6 +19,13 @@ import (
 	"time"
 )
 
+// 本地模式只有一个身份，多用户协作用独立的认证主体模拟。
+type testEditor string
+
+func (e testEditor) Authenticate(*http.Request) (SSOIdentity, error) {
+	return SSOIdentity{Issuer: "test", Subject: string(e), DisplayName: string(e)}, nil
+}
+
 func api(t *testing.T, h *Host, method, path, editor string, body any, want int) any {
 	t.Helper()
 	var payload []byte
@@ -26,14 +33,12 @@ func api(t *testing.T, h *Host, method, path, editor string, body any, want int)
 		payload = bytesOf(body)
 	}
 	r := httptest.NewRequest(method, "http://localhost:9317/api/"+path, bytes.NewReader(payload))
-	r.Header.Set("X-Diag-Session", editor+"-secret")
-	r.Header.Set("X-Diag-Editor", editor)
 	r.Header.Set("Content-Type", "application/json")
 	if editor == "admin" || editor == "review" {
 		r.Header.Set("Authorization", "Bearer "+os.Getenv("DIAG_"+strings.ToUpper(editor)+"_TOKEN"))
 	}
 	w := httptest.NewRecorder()
-	h.handler(t.TempDir()).ServeHTTP(w, r)
+	h.handlerWithSSO(t.TempDir(), testEditor(editor)).ServeHTTP(w, r)
 	if w.Code != want {
 		t.Fatalf("%s %s got %d want %d %.450s", method, path, w.Code, want, w.Body.String())
 	}

@@ -349,7 +349,8 @@ func importFlow(raw obj, id string) (sdk.Process, error) {
 	}
 	p := emptyFlow(id, text(flow["name"]))
 	p.Graph.Nodes = nil
-	for i, row := range list(flow["nodes"]) {
+	unplaced := map[string]bool{}
+	for _, row := range list(flow["nodes"]) {
 		x := dict(row)
 		key := text(x["id"])
 		kind := text(x["kind"])
@@ -362,10 +363,10 @@ func importFlow(raw obj, id string) (sdk.Process, error) {
 		if pos == nil {
 			pos = dict(dict(positions[key])["position"])
 		}
-		a, b := float64(220*i), float64(130)
-		if pos != nil {
-			a, _ = pos["x"].(float64)
-			b, _ = pos["y"].(float64)
+		a, hasX := pos["x"].(float64)
+		b, hasY := pos["y"].(float64)
+		if !hasX || !hasY {
+			unplaced[key] = true
 		}
 		n := node(key, kind, text(x["title"]), a, b)
 		c := obj{}
@@ -407,7 +408,55 @@ func importFlow(raw obj, id string) (sdk.Process, error) {
 		}
 		p.Graph.Edges = append(p.Graph.Edges, sdk.Edge{ID: text(e["id"]), Source: text(e["from"]), SourcePort: port, Target: text(e["to"]), TargetPort: "in", Kind: "exec"})
 	}
-	return p, vocabulary.canonical(&p)
+	if err := vocabulary.canonical(&p); err != nil {
+		return p, err
+	}
+	if len(unplaced) > 0 {
+		placeImportedNodes(&p.Graph, unplaced)
+	}
+	return p, nil
+}
+
+// 保留已有位置。无坐标节点按拓扑分层放在右侧，环路按原文档顺序选起点。
+func placeImportedNodes(g *sdk.Graph, missing map[string]bool) {
+	left := 55.0
+	for _, n := range g.Nodes {
+		if !missing[n.ID] {
+			left = max(left, n.Position.X+320)
+		}
+	}
+	for len(missing) > 0 {
+		blocked := map[string]bool{}
+		for _, e := range g.Edges {
+			if missing[e.Source] {
+				blocked[e.Target] = true
+			}
+		}
+		var layer []int
+		first := -1
+		for i, n := range g.Nodes {
+			if missing[n.ID] {
+				if first < 0 {
+					first = i
+				}
+				if !blocked[n.ID] {
+					layer = append(layer, i)
+				}
+			}
+		}
+		if first < 0 {
+			break
+		}
+		if len(layer) == 0 {
+			layer = []int{first}
+		}
+		for row, i := range layer {
+			n := &g.Nodes[i]
+			n.Position.X, n.Position.Y = left, 100+float64(row)*200
+			delete(missing, n.ID)
+		}
+		left += 320
+	}
 }
 
 // Keep dormant authoring data through reversible type changes, never through publication.

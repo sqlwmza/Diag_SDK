@@ -4,7 +4,7 @@ import {DsButton,DsInput} from '@mbse/studio-vue'
 import {emptyValue,dataType} from './ui'
 import type {Parameter} from './domain'
 import ValueTree from './ValueTree.vue'
-type Arg={source?:string;name?:string;path?:string;lit?:unknown;items?:Arg[];fields?:Record<string,Arg>}
+type Arg={source?:string;name?:string;path?:string;file?:boolean;lit?:unknown;items?:Arg[];fields?:Record<string,Arg>}
 const props=defineProps<{arg?:Arg;label:string;type:string;inputs:Parameter[];params:Parameter[];previous?:boolean;shown?:boolean;paths?:string[]}>()
 const emit=defineEmits<{set:[Arg|undefined]}>()
 const src=computed(()=>props.arg?.source||(props.arg?.items?'items':props.arg?.fields?'fields':props.arg&&'lit' in props.arg?'lit':''))
@@ -66,6 +66,10 @@ const known=computed(()=>{
         <option v-if="!choices.some(p=>p.name===arg?.name)" :value="arg?.name">已失效 · {{arg?.name}}</option>
         <option v-for="p in choices" :key="p.name" :value="p.name">{{p.label||p.name}} · {{p.name}}</option>
       </select>
+      <label v-if="(src==='input'||src==='parameter')&&choices.some(p=>p.name===arg?.name&&p.type==='file')" class="line full">
+        <input type="checkbox" :checked="arg?.file===false" @change="emit('set',{...arg,file:arg?.file===false?undefined:false})"/>
+        传文件引用（默认传本地路径）
+      </label>
       <div class="line path-box" :class="{full:src==='input'||src==='parameter'}">
         <DsInput :aria-label="label+' 字段路径'" :model-value="arg?.path" placeholder="字段路径 · 留空取整体" @update:model-value="emit('set',{...arg,path:$event})"/>
         <select v-if="known.length" aria-label="下钻字段" value="" @change="emit('set',{...arg,path:($event.target as HTMLSelectElement).value})"><option value="">下钻</option><option v-for="k in known" :key="k">{{k}}</option></select>

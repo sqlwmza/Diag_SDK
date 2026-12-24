@@ -14,16 +14,50 @@ import (
 
 type Step struct{ Node, Parent string }
 type Visit struct {
+	Ended                                                                     string `json:",omitempty"`
 	ID, Node, Parent, Title, Kind, Mode, Status, Task, Reason, Route, Started string
 	Generation                                                                int
 	Result                                                                    obj
 	Current                                                                   bool
 }
+
+// 流程库和记录列表只读取摘要，不把历史输入和到访详情发往列表页。
+type runSummary struct {
+	ID, Flow, Name, Release, Digest, Mode, Status, Started, Ended string
+	Initiator                                                     string
+	ReleaseNumber                                                 int
+	VisitCount                                                    int
+}
+
+// 旧记录没有缓存到访数，只统计数组长度，不反序列化结果和现场参数。
+func (r *runSummary) UnmarshalJSON(data []byte) error {
+	type summary runSummary
+	if err := json.Unmarshal(data, (*summary)(r)); err != nil {
+		return err
+	}
+	if r.VisitCount == 0 && r.ReleaseNumber == 0 {
+		var old struct{ Visits []struct{} }
+		if err := json.Unmarshal(data, &old); err != nil {
+			return err
+		}
+		r.VisitCount = len(old.Visits)
+	}
+	return nil
+}
+
+type intervention struct {
+	At, Visit, Mode, Action, Choice string
+}
+
 type Trace struct {
+	Updated                                                      string `json:",omitempty"`
+	Ended, Initiator                                             string `json:",omitempty"`
+	ReleaseNumber, VisitCount                                    int
 	ID, Flow, Name, Release, Digest, Mode, Status, Started, Note string
 	Generation, Limit, Peak                                      int
 	Inputs                                                       obj
 	Visits                                                       []*Visit
+	Actions                                                      []intervention `json:",omitempty"`
 }
 type Receipt struct {
 	Job  runstate.Ticket
@@ -130,6 +164,8 @@ func (h *Host) begin(ctx context.Context, f Flow, c Command) (*Journey, error) {
 		return nil, e
 	}
 	j := &Journey{Trace: Trace{ID: uid(), Flow: f.ID, Name: p.Graph.Name, Release: release.ID, Digest: release.Digest, Started: now(), Mode: c.Mode, Inputs: values, Status: "running", Generation: 1, Limit: limit, Visits: []*Visit{}}, Process: p, Pins: release.Probe.Pins, Jobs: map[string]Receipt{}, State: map[string][]byte{}, Queue: []Step{{root.ID, ""}}}
+	j.ReleaseNumber = release.Number
+	j.Initiator = identity(ctx).label
 	if c.Mode != "manual" {
 		j.Source, e = h.freeze(ctx, release)
 		if e != nil {
@@ -300,6 +336,7 @@ func (j *Journey) finish(v *Visit, choice, reason string) error {
 		j.wait(v, "after_success")
 		return nil
 	}
+	v.Ended = now()
 	return j.route(v.ID, ids)
 }
 
@@ -378,6 +415,7 @@ func (j *Journey) close(status string) {
 	for _, v := range j.Visits {
 		if v.Task != "" || v.Status == "running" {
 			v.Status = "cancelled"
+			v.Ended = now()
 			v.Task = ""
 		}
 	}
@@ -491,6 +529,7 @@ func (j *Journey) rollback(c Command) error {
 			if old.Task != "" {
 				old.Task = ""
 				old.Status = "cancelled"
+				old.Ended = now()
 			}
 			delete(j.Jobs, old.ID)
 			delete(j.State, old.ID)
@@ -503,7 +542,11 @@ func (j *Journey) rollback(c Command) error {
 	return j.route(v.ID, ids)
 }
 func (h *Host) resume(ctx context.Context, j *Journey, c Command, f Flow) error {
+	record := func(id, mode, action, choice string) {
+		j.Actions = append(j.Actions, intervention{now(), id, mode, action, choice})
+	}
 	if c.Action == "stop" && (j.Status == "running" || j.Status == "waiting") {
+		record("", j.Mode, "stop", "")
 		j.close("terminated")
 		return h.writeRun(j)
 	}
@@ -514,6 +557,7 @@ func (h *Host) resume(ctx context.Context, j *Journey, c Command, f Flow) error 
 		if e := j.rollback(c); e != nil {
 			return e
 		}
+		record(j.Visits[len(j.Visits)-1].ID, j.Mode, "rollback", c.Choice)
 	} else if c.Action == "switch" {
 		if j.Mode != "manual" || c.Mode == "manual" {
 			return errors.New("只允许手动转自动")
@@ -548,7 +592,9 @@ func (h *Host) resume(ctx context.Context, j *Journey, c Command, f Flow) error 
 		if todo == nil || todo.Status == "failure" {
 			return errors.New("此停点不能切换")
 		}
+		record(todo.ID, "manual", "switch", j.Mode)
 		todo.Status = "cancelled"
+		todo.Ended = now()
 		todo.Task = ""
 		todo.Current = false
 		j.State[todo.Parent] = result.state
@@ -567,12 +613,19 @@ func (h *Host) resume(ctx context.Context, j *Journey, c Command, f Flow) error 
 		if v == nil {
 			return runstate.ErrStale
 		}
+		// 仅随成功写入的运行状态保存操作类型和有效选项，现场值不重复记录。
+		choice := c.Choice
+		if v.Status == "parameters" {
+			choice = ""
+		}
+		record(v.ID, j.Mode, v.Status, choice)
 		if v.Status == "after_success" {
 			if c.Choice != "finish" && c.Choice != "continue" {
 				return errors.New("请选择结束或继续")
 			}
 			v.Status = "done"
 			v.Task = ""
+			v.Ended = now()
 			if c.Choice == "finish" {
 				j.close("success")
 				return h.writeRun(j)
@@ -583,6 +636,7 @@ func (h *Host) resume(ctx context.Context, j *Journey, c Command, f Flow) error 
 			}
 			v.Task = ""
 			v.Status = "failed"
+			v.Ended = now()
 			if j.Mode != "parallel" {
 				j.close("failed")
 				return h.writeRun(j)

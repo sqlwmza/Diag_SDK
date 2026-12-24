@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,ref,watch,nextTick} from 'vue'
 import {DsButton,DsDialog} from '@mbse/studio-vue'
-const props=defineProps<{value:unknown}>()
+const props=defineProps<{value:unknown;large?:boolean}>()
 const images=computed(()=>{
   const v=props.value
   const raw=v&&typeof v==='object'&&'images' in v?v.images:v
@@ -33,7 +33,7 @@ function move(e:PointerEvent){
 <template>
   <section v-if="images.length" class="gallery">
     <button type="button" class="picture" aria-label="打开现场图像" @click="open=true">
-      <img :src="url" alt="现场图像"><span>查看大图 · {{index+1}} / {{images.length}}</span>
+      <img :src="url" alt="现场图像" :style="large?{height:'65vh'}:undefined"><span>查看大图 · {{index+1}} / {{images.length}}</span>
     </button>
     <div v-if="images.length>1" class="thumbs">
       <button v-for="(hash,i) in images" :key="i" :aria-pressed="index===i" :aria-label="'查看第 '+(i+1)+' 张'" @click="index=i">

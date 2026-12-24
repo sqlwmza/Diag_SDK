@@ -138,9 +138,9 @@ onMounted(()=>run(()=>refresh()))
           <template v-else-if="page==='公开方法'">
             <table><thead><tr><th>模块 / 接口</th><th>调用形态</th><th>形参 · * 必填</th><th>授权状态</th><th v-if="admin">操作</th></tr></thead>
               <tbody><tr v-for="item in (items.length?items:current.direct).filter(x=>(x.module+x.name).includes(query))" :key="item.name+item.module">
-                <td><b>{{item.name}}</b><small>{{item.module}}</small></td><td>{{kinds[item.kind]}}</td>
+                <td><b>{{item.name}}</b><small>{{item.module}}</small><details v-if="admin&&item.docstring"><summary>使用说明</summary><pre style="white-space:pre-wrap">{{item.docstring}}</pre></details></td><td>{{kinds[item.kind]}}</td>
                 <td><span v-if="!item.parameters" class="sub">选择接口时核对</span><span v-else-if="!item.parameters.length">无形参</span>
-                  <div v-for="p in item.parameters" :key="p.name">{{p.name}}{{p.required?' *':''}} · {{types[dataType(p.type)]||'动态类型'}}{{p.hasDefault?' · 有默认值':''}}</div></td>
+                  <div v-for="p in item.parameters" :key="p.name">{{p.name}}{{p.required?' *':''}} · {{types[dataType(p.type)]||'动态类型'}}{{admin&&item.defaults&&Object.hasOwn(item.defaults,p.name)?' · 默认 '+JSON.stringify(item.defaults[p.name]):p.hasDefault?' · 有默认值':''}}</div></td>
                 <td>{{allowed(item)?'允许直连':'待授权'}}</td>
                 <td v-if="admin"><DsButton v-if="!allowed(item)" size="sm" @click="edit(project);exportsText=[exportsText,item.name].filter(Boolean).join(', ')">添加授权</DsButton>
                   <DsButton v-else size="sm" :disabled="!item.parameters||!item.keywordSupported" @click="authoring={entry:item}">新建封装</DsButton></td>

@@ -14,6 +14,11 @@ function exposed(v?:Binding){
   return props.directory.find(p=>p.name===v?.project)?.managed.find(s=>s.id===v?.managed?.id&&s.version===v?.managed?.version)
 }
 const published=computed(()=>exposed(b.value))
+const info=ref<Entry>()
+function defaultValue(name:string){
+  if(published.value)return published.value.inputs.find(p=>p.key===name)?.value
+  return info.value?.defaults?.[name]
+}
 const current=computed(()=>published.value||project.value?.direct.find(d=>d.name===b.value.interface&&d.module===b.value.module))
 const modes:Record<string,string>={metrics:'指标',line:'曲线',image:'图片',table:'表格',text:'文本'}
 const tag=computed(()=>!ctor.value&&b.value.human?'人工判断':published.value?.name||b.value.interface||b.value.managed?.id||'未配置')
@@ -74,7 +79,7 @@ const fields=computed(()=>{
 let version=0
 watch([selected,open],async()=>{
   const seq=++version
-  loading.value=false;error.value='';args.value=[]
+  loading.value=false;error.value='';args.value=[];info.value=undefined
   if(!open.value)return
   if(published.value){
     args.value=published.value.inputs.map(x=>({name:x.key,type:x.schema.type,label:x.label,required:!!x.schema.required,hasDefault:x.value!==undefined}))
@@ -85,6 +90,7 @@ watch([selected,open],async()=>{
   try{
     const r=await api<Entry>('directory/'+project.value.id+'?'+new URLSearchParams({module:b.value.module||'',symbol:b.value.interface}))
     if(seq!==version)return
+    info.value=r
     args.value=r.parameters||[]
     if(!r.keywordSupported)error.value='接口含不支持的形参，请先封装。'
   }catch(e){if(seq===version)error.value=fail(e)}
@@ -132,9 +138,11 @@ watch(()=>!!props.binding?.managed,v=>{if(props.binding)managed.value=v})
           <label v-if="role==='fetch'" class="line"><input type="checkbox" :checked="b.useCache!==false" @change="update({useCache:b.useCache===false})">使用缓存</label>
           <label v-if="role==='present'">展示类型<select :value="b.view" @change="update({view:($event.target as HTMLSelectElement).value})"><option v-for="(label,key) in modes" :key="key" :value="key">{{label}}</option></select></label>
           <small v-if="loading">正在核对接口签名…</small>
+          <details v-if="info?.docstring"><summary>使用说明</summary><pre>{{info.docstring}}</pre></details>
           <small v-if="error" class="bad">{{error}}</small>
           <div v-for="p in fields" :key="p.name" class="argument">
             <div class="line"><b>{{p.label?p.label+' · ':''}}{{p.name}}</b><small>{{types[dataType(p.type)]||'动态类型'}}</small><small class="grow"/><small :class="{required:p.required}">{{p.required?'必填':p.hasDefault?'有默认值':'可选'}}</small></div>
+            <small v-if="defaultValue(p.name)!==undefined">默认值 · {{JSON.stringify(defaultValue(p.name))}}</small>
             <Argument :label="p.name" :type="p.type" :arg="b.arguments?.[p.name] as Record<string,unknown>" :inputs="inputs" :params="params" :previous="!!previous" :shown="!!presentation" :paths="paths(p.name)" @set="set(p.name,$event)"/>
           </div>
           <small v-if="!fields.length&&!error&&!loading">无须填写实参</small>

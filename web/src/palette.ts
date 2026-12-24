@@ -1,5 +1,5 @@
 import {computed,type Ref} from 'vue'
-import type {StudioDefinition,StudioStore} from '@mbse/studio-vue'
+import type {EmbeddedOptions,StudioDefinition,StudioStore} from '@mbse/studio-vue'
 import type {FlowNode} from '@mbse/flow-canvas-vue'
 import {config,clone,decl,type Binding,type NodeType} from './domain'
 import {kinds,slots,type Directory,type Public,type RoleName} from './ui'
@@ -21,6 +21,7 @@ function attach(root:FlowNode,ctor:Binding){
 export function usePalette(native:StudioStore,types:NodeType[],directory:Ref<Directory[]>,
   report:(text:string,target?:string)=>void){
   const proc=native.activeProcess
+  const starts=computed(()=>proc.value.graph.nodes.filter(n=>n.kind==='start'))
   // The public catalog participates in palette lookup only, never snapshotDraft.
   const entries=computed(()=>{
     const result=new Map<string,Entry>()
@@ -33,7 +34,7 @@ export function usePalette(native:StudioStore,types:NodeType[],directory:Ref<Dir
     return result
   })
   const allDefinitions=computed(()=>[
-    ...native.definitions.value.filter(d=>d.operation!=='start'||!proc.value.graph.nodes.some(n=>n.kind==='start')),
+    ...native.definitions.value.filter(d=>d.operation!=='start'||!starts.value.length),
     ...Array.from(entries.value.values(),e=>e.definition)
   ])
   // The embedded SDK button exposes a name and group, but no custom tooltip slot.
@@ -70,15 +71,30 @@ export function usePalette(native:StudioStore,types:NodeType[],directory:Ref<Dir
     return result
   })
   const template=(kind:string)=>decl(types.find(t=>t.key===kind)!)
+  // 普通已发布接口实际插入排查节点。构造器仅挂载在开始节点，不能接续。
+  const investigation=computed(()=>native.definitions.value.find(d=>d.operation==='investigation')?.node)
+  const quickInsertFilter:NonNullable<EmbeddedOptions['quickInsertFilter']>=(def,{canConnect})=>{
+    let target=def.node
+    if(def.operation==='published'){
+      const entry=entries.value.get(def.id)
+      if(!entry||entry.item.kind==='constructor'||starts.value.length>1)return false
+      target=investigation.value
+    }
+    return !!target?.ports?.some(p=>p.direction==='in'&&p.kind!=='data')&&canConnect(target)
+  }
   const insertDefinition:StudioStore['insertDefinition']=(def,opts={})=>{
     if(native.readonly.value||native.subflowPath.value.length)return
+    if(def.operation==='start'&&starts.value.length){
+      report('流程已有开始节点，请直接配置现有入口')
+      return
+    }
     if(def.operation!=='published')return native.insertDefinition(def,opts)
     const entry=entries.value.get(def.id)
     if(!entry){report('该接口已失效，请重新选择');return}
     const {item,project}=entry
     const graph=proc.value.graph
     if(opts.processId&&opts.processId!==graph.id)return
-    const roots=graph.nodes.filter(n=>n.kind==='start')
+    const roots=starts.value
     if(roots.length>1){report('请先修复重复的开始节点');return}
     const root=roots[0]
     const constructors=config(root).slots?.constructs||[]
@@ -138,5 +154,5 @@ export function usePalette(native:StudioStore,types:NodeType[],directory:Ref<Dir
     else report('连接规则禁止此处接续排查节点，请检查源端口和后继数量')
     return created
   }
-  return {allDefinitions,insertDefinition,summary,describe}
+  return {allDefinitions,quickInsertFilter,insertDefinition,summary,describe}
 }
